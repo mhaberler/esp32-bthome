@@ -332,7 +332,7 @@ int bthome_encode(const bthome_packet_t *packet, uint8_t *buffer, size_t buffer_
  * @param include_flags Include the flags AD element
  * @return Number of bytes written, or negative error code
  */
-int bthome_encode_advertisement(const bthome_packet_t *packet, uint8_t *buffer, 
+int bthome_encode_advertisement(const bthome_packet_t *packet, uint8_t *buffer,
                                  size_t buffer_size, bool include_flags);
 
 // Decoder functions
