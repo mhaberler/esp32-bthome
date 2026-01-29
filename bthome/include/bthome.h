@@ -81,6 +81,8 @@ typedef enum {
     BTHOME_SENSOR_PRECIPITATION = 0x5F,
     BTHOME_SENSOR_CHANNEL = 0x60,
     BTHOME_SENSOR_ROTATIONAL_SPEED = 0x61,
+    BTHOME_SENSOR_SPEED_SIGNED = 0x62,
+    BTHOME_SENSOR_ACCELERATION_SIGNED = 0x63
 } bthome_sensor_id_t;
 
 // Object IDs for binary sensor data
@@ -330,7 +332,7 @@ int bthome_encode(const bthome_packet_t *packet, uint8_t *buffer, size_t buffer_
  * @param include_flags Include the flags AD element
  * @return Number of bytes written, or negative error code
  */
-int bthome_encode_advertisement(const bthome_packet_t *packet, uint8_t *buffer, 
+int bthome_encode_advertisement(const bthome_packet_t *packet, uint8_t *buffer,
                                  size_t buffer_size, bool include_flags);
 
 // Decoder functions

@@ -92,6 +92,8 @@ static const uint8_t object_sizes[] = {
     [0x5F] = 2,   // precipitation
     [0x60] = 1,   // channel
     [0x61] = 2,   // rotational speed
+    [0x62] = 4,   // speed (signed)
+    [0x63] = 4,   // acceleration (signed)
     [0xF0] = 2,   // device type id
     [0xF1] = 4,   // firmware version (uint32)
     [0xF2] = 3,   // firmware version (uint24)
@@ -111,6 +113,7 @@ static const float scaling_factors[] = {
     [0x0C] = 0.001f,  // voltage
     [0x14] = 0.01f,   // moisture
     [0x3F] = 0.1f,    // rotation
+    [0x41] = 0.1f,    // distance (m)
     [0x42] = 0.001f,  // duration
     [0x43] = 0.001f,  // current
     [0x44] = 0.01f,   // speed
@@ -132,6 +135,8 @@ static const float scaling_factors[] = {
     [0x5D] = 0.001f,  // current (sint16)
     [0x5E] = 0.01f,   // direction
     [0x5F] = 0.1f,    // precipitation
+    [0x62] = 0.000001f,   // speed (signed)
+    [0x63] = 0.000001f,   // acceleration (signed)
 };
 
 
@@ -224,6 +229,8 @@ static const char* object_names[] = {
     [0x5F] = "precipitation",
     [0x60] = "channel",
     [0x61] = "rotational_speed",
+    [0x62] = "speed",
+    [0x63] = "acceleration",
     [0xF0] = "device_type_id",
     [0xF1] = "firmware_version",
     [0xF2] = "firmware_version",
@@ -277,6 +284,8 @@ static const char* object_units[] = {
     [0x5E] = "°",
     [0x5F] = "mm",
     [0x61] = "rpm",
+    [0x62] = "m/s",
+    [0x63] = "m/s²",
 };
 
 
@@ -328,6 +337,8 @@ static const char* object_unit_descriptions[] = {
     [0x5E] = "degrees",
     [0x5F] = "millimeter",
     [0x61] = "revolutions per minute",
+    [0x62] = "meter per second",
+    [0x63] = "meter per second squared",
 };
 
 // Helper functions
@@ -341,7 +352,7 @@ static uint32_t read_uint24_le(const uint8_t *data) {
 }
 
 static uint32_t read_uint32_le(const uint8_t *data) {
-    return (uint32_t)data[0] | ((uint32_t)data[1] << 8) | 
+    return (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
            ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
 }
 
@@ -496,14 +507,14 @@ void bthome_packet_free(bthome_packet_t *packet) {
 int bthome_packet_copy(bthome_packet_t *dest, const bthome_packet_t *src) {
     // Initialize destination
     bthome_packet_init(dest);
-    
+
     // Copy simple fields
     dest->device_info = src->device_info;
     dest->packet_id = src->packet_id;
     dest->has_packet_id = src->has_packet_id;
     dest->use_complete_name = src->use_complete_name;
     dest->owns_data = true;  // Destination owns all copied data
-    
+
     // Copy device name if present
     if (src->device_name != NULL && src->device_name_len > 0) {
         char *name_copy = malloc(src->device_name_len);
@@ -514,7 +525,7 @@ int bthome_packet_copy(bthome_packet_t *dest, const bthome_packet_t *src) {
         dest->device_name = name_copy;
         dest->device_name_len = src->device_name_len;
     }
-    
+
     // Copy measurements
     if (src->measurement_count > 0) {
         dest->measurements = malloc(src->measurement_count * sizeof(bthome_measurement_t));
@@ -522,10 +533,10 @@ int bthome_packet_copy(bthome_packet_t *dest, const bthome_packet_t *src) {
             bthome_packet_free(dest);
             return -1;  // Out of memory
         }
-        
+
         for (size_t i = 0; i < src->measurement_count; i++) {
             dest->measurements[i] = src->measurements[i];
-            
+
             // Deep copy variable-length data (text, raw)
             if (src->measurements[i].size == 0 && src->measurements[i].value.bytes_val.len > 0) {
                 uint8_t *data_copy = malloc(src->measurements[i].value.bytes_val.len);
@@ -534,14 +545,14 @@ int bthome_packet_copy(bthome_packet_t *dest, const bthome_packet_t *src) {
                     bthome_packet_free(dest);
                     return -1;  // Out of memory
                 }
-                memcpy(data_copy, src->measurements[i].value.bytes_val.data, 
+                memcpy(data_copy, src->measurements[i].value.bytes_val.data,
                        src->measurements[i].value.bytes_val.len);
                 dest->measurements[i].value.bytes_val.data = data_copy;
             }
         }
         dest->measurement_count = src->measurement_count;
     }
-    
+
     // Copy events
     if (src->event_count > 0) {
         dest->events = malloc(src->event_count * sizeof(bthome_event_t));
@@ -552,7 +563,7 @@ int bthome_packet_copy(bthome_packet_t *dest, const bthome_packet_t *src) {
         memcpy(dest->events, src->events, src->event_count * sizeof(bthome_event_t));
         dest->event_count = src->event_count;
     }
-    
+
     return 0;
 }
 
@@ -578,21 +589,21 @@ int bthome_set_device_name(bthome_packet_t *packet, const char *name, size_t len
 }
 
 // Add measurement helper
-static int add_measurement(bthome_packet_t *packet, uint8_t object_id, 
+static int add_measurement(bthome_packet_t *packet, uint8_t object_id,
                           bthome_value_t value, bool is_signed, uint8_t size) {
     size_t new_size = (packet->measurement_count + 1) * sizeof(bthome_measurement_t);
     bthome_measurement_t *new_measurements = realloc(packet->measurements, new_size);
     if (!new_measurements) {
         return -1;  // Out of memory
     }
-    
+
     packet->measurements = new_measurements;
     packet->measurements[packet->measurement_count].object_id = object_id;
     packet->measurements[packet->measurement_count].value = value;
     packet->measurements[packet->measurement_count].is_signed = is_signed;
     packet->measurements[packet->measurement_count].size = size;
     packet->measurement_count++;
-    
+
     return 0;
 }
 
@@ -639,7 +650,7 @@ int bthome_add_sensor_text(bthome_packet_t *packet, const char *text, size_t len
     if (len > 255) {
         return -2;  // Text too long
     }
-    
+
     bthome_value_t val;
     val.bytes_val.data = (const uint8_t *)text;
     val.bytes_val.len = len;
@@ -650,7 +661,7 @@ int bthome_add_sensor_raw(bthome_packet_t *packet, const uint8_t *data, size_t l
     if (len > 255) {
         return -2;  // Data too long
     }
-    
+
     bthome_value_t val;
     val.bytes_val.data = data;
     val.bytes_val.len = len;
@@ -663,13 +674,13 @@ int bthome_add_button_event(bthome_packet_t *packet, bthome_button_event_t event
     if (!new_events) {
         return -1;  // Out of memory
     }
-    
+
     packet->events = new_events;
     packet->events[packet->event_count].event_type = BTHOME_EVENT_BUTTON;
     packet->events[packet->event_count].event_value = event;
     packet->events[packet->event_count].steps = 0;
     packet->event_count++;
-    
+
     return 0;
 }
 
@@ -679,13 +690,13 @@ int bthome_add_dimmer_event(bthome_packet_t *packet, bthome_dimmer_event_t event
     if (!new_events) {
         return -1;  // Out of memory
     }
-    
+
     packet->events = new_events;
     packet->events[packet->event_count].event_type = BTHOME_EVENT_DIMMER;
     packet->events[packet->event_count].event_value = event;
     packet->events[packet->event_count].steps = steps;
     packet->event_count++;
-    
+
     return 0;
 }
 
@@ -695,13 +706,13 @@ int bthome_encode(const bthome_packet_t *packet, uint8_t *buffer, size_t buffer_
     if (buffer_size < 3) {
         return -1;  // Buffer too small
     }
-    
+
     size_t offset = 0;
-    
+
     // Write UUID (little endian)
     write_uint16_le(buffer + offset, BTHOME_UUID_LE);
     offset += 2;
-    
+
     // Write device info byte
     uint8_t device_info = 0;
     if (packet->device_info.encrypted) {
@@ -710,24 +721,24 @@ int bthome_encode(const bthome_packet_t *packet, uint8_t *buffer, size_t buffer_
     if (packet->device_info.trigger_based) {
         device_info |= BTHOME_DEVICE_INFO_TRIGGER_BASED;
     }
-    device_info |= (packet->device_info.version << BTHOME_DEVICE_INFO_VERSION_SHIFT) & 
+    device_info |= (packet->device_info.version << BTHOME_DEVICE_INFO_VERSION_SHIFT) &
                    BTHOME_DEVICE_INFO_VERSION_MASK;
     buffer[offset++] = device_info;
-    
+
     // Write packet ID if present
     if (packet->has_packet_id) {
         if (offset + 2 > buffer_size) return -1;
         buffer[offset++] = BTHOME_SENSOR_PACKET_ID;
         buffer[offset++] = packet->packet_id;
     }
-    
+
     // Write measurements
     for (size_t i = 0; i < packet->measurement_count; i++) {
         const bthome_measurement_t *m = &packet->measurements[i];
-        
+
         if (offset + 1 > buffer_size) return -1;
         buffer[offset++] = m->object_id;
-        
+
         // Variable length data (text, raw)
         if (m->size == 0) {
             if (offset + 1 + m->value.bytes_val.len > buffer_size) return -1;
@@ -736,10 +747,10 @@ int bthome_encode(const bthome_packet_t *packet, uint8_t *buffer, size_t buffer_
             offset += m->value.bytes_val.len;
             continue;
         }
-        
+
         // Fixed length data
         if (offset + m->size > buffer_size) return -1;
-        
+
         if (m->is_signed) {
             switch (m->size) {
                 case 1:
@@ -774,28 +785,28 @@ int bthome_encode(const bthome_packet_t *packet, uint8_t *buffer, size_t buffer_
             }
         }
     }
-    
+
     // Write events
     for (size_t i = 0; i < packet->event_count; i++) {
         const bthome_event_t *e = &packet->events[i];
-        
+
         if (offset + 2 > buffer_size) return -1;
         buffer[offset++] = e->event_type;
         buffer[offset++] = e->event_value;
-        
+
         if (e->event_type == BTHOME_EVENT_DIMMER && e->event_value != BTHOME_DIMMER_NONE) {
             if (offset + 1 > buffer_size) return -1;
             buffer[offset++] = e->steps;
         }
     }
-    
+
     return offset;
 }
 
-int bthome_encode_advertisement(const bthome_packet_t *packet, uint8_t *buffer, 
+int bthome_encode_advertisement(const bthome_packet_t *packet, uint8_t *buffer,
                                  size_t buffer_size, bool include_flags) {
     size_t offset = 0;
-    
+
     // Add flags AD element
     if (include_flags) {
         if (offset + 3 > buffer_size) return -1;
@@ -803,7 +814,7 @@ int bthome_encode_advertisement(const bthome_packet_t *packet, uint8_t *buffer,
         buffer[offset++] = 0x01;  // Flags
         buffer[offset++] = 0x06;  // LE General Discoverable Mode, BR/EDR Not Supported
     }
-    
+
     // Add device name AD element if present
     if (packet->device_name != NULL && packet->device_name_len > 0) {
         if (offset + 2 + packet->device_name_len > buffer_size) return -1;
@@ -812,21 +823,21 @@ int bthome_encode_advertisement(const bthome_packet_t *packet, uint8_t *buffer,
         memcpy(buffer + offset, packet->device_name, packet->device_name_len);
         offset += packet->device_name_len;
     }
-    
+
     // Encode service data
     if (offset + 2 > buffer_size) return -1;
     size_t service_data_len_offset = offset;
     offset++;  // Reserve space for length
     buffer[offset++] = 0x16;  // Service Data - 16-bit UUID
-    
+
     int service_data_len = bthome_encode(packet, buffer + offset, buffer_size - offset);
     if (service_data_len < 0) {
         return service_data_len;
     }
-    
+
     // Write service data length (UUID + device info + data - excluding length and type bytes)
     buffer[service_data_len_offset] = service_data_len + 1;  // +1 for the type byte
-    
+
     return offset + service_data_len;
 }
 
@@ -836,59 +847,59 @@ int bthome_decode(const uint8_t *data, size_t len, bthome_packet_t *packet) {
     if (len < 3) {
         return -1;  // Data too short
     }
-    
+
     bthome_packet_init(packet);
-    
+
     size_t offset = 0;
-    
+
     // Read and verify UUID
     uint16_t uuid = read_uint16_le(data + offset);
     if (uuid != BTHOME_UUID_LE) {
         return -2;  // Invalid UUID
     }
     offset += 2;
-    
+
     // Read device info
     uint8_t device_info = data[offset++];
     packet->device_info.encrypted = (device_info & BTHOME_DEVICE_INFO_ENCRYPTED) != 0;
     packet->device_info.trigger_based = (device_info & BTHOME_DEVICE_INFO_TRIGGER_BASED) != 0;
-    packet->device_info.version = (device_info & BTHOME_DEVICE_INFO_VERSION_MASK) >> 
+    packet->device_info.version = (device_info & BTHOME_DEVICE_INFO_VERSION_MASK) >>
                                    BTHOME_DEVICE_INFO_VERSION_SHIFT;
-    
+
     if (packet->device_info.encrypted) {
         return -3;  // Encrypted data not supported in this decoder
     }
-    
+
     // Parse measurements and events
     while (offset < len) {
         uint8_t object_id = data[offset++];
-        
+
         if (offset >= len) {
             return -4;  // Incomplete data
         }
-        
+
         // Handle packet ID
         if (object_id == BTHOME_SENSOR_PACKET_ID) {
             packet->packet_id = data[offset++];
             packet->has_packet_id = true;
             continue;
         }
-        
+
         // Handle events
         if (bthome_is_event(object_id)) {
             uint8_t event_value = data[offset++];
-            
-            bthome_event_t *new_events = realloc(packet->events, 
+
+            bthome_event_t *new_events = realloc(packet->events,
                                                   (packet->event_count + 1) * sizeof(bthome_event_t));
             if (!new_events) {
                 bthome_packet_free(packet);
                 return -5;  // Out of memory
             }
-            
+
             packet->events = new_events;
             packet->events[packet->event_count].event_type = object_id;
             packet->events[packet->event_count].event_value = event_value;
-            
+
             if (object_id == BTHOME_EVENT_DIMMER && event_value != BTHOME_DIMMER_NONE) {
                 if (offset >= len) {
                     bthome_packet_free(packet);
@@ -898,14 +909,14 @@ int bthome_decode(const uint8_t *data, size_t len, bthome_packet_t *packet) {
             } else {
                 packet->events[packet->event_count].steps = 0;
             }
-            
+
             packet->event_count++;
             continue;
         }
-        
+
         // Handle measurements
         uint8_t size = bthome_get_object_size(object_id);
-        
+
         // Variable length (text, raw)
         if (size == 0) {
             if (offset >= len) {
@@ -914,30 +925,30 @@ int bthome_decode(const uint8_t *data, size_t len, bthome_packet_t *packet) {
             }
             size = data[offset++];
         }
-        
+
         if (offset + size > len) {
             bthome_packet_free(packet);
             return -4;  // Incomplete data
         }
-        
+
         bthome_measurement_t *new_measurements = realloc(packet->measurements,
                                                          (packet->measurement_count + 1) * sizeof(bthome_measurement_t));
         if (!new_measurements) {
             bthome_packet_free(packet);
             return -5;  // Out of memory
         }
-        
+
         packet->measurements = new_measurements;
         bthome_measurement_t *m = &packet->measurements[packet->measurement_count];
         m->object_id = object_id;
         m->size = size;
-        
+
         // Determine if signed based on object ID
-        bool is_signed = (object_id == 0x02 || object_id == 0x08 || 
+        bool is_signed = (object_id == 0x02 || object_id == 0x08 ||
                          object_id == 0x3F || object_id == 0x45 ||
                          (object_id >= 0x57 && object_id <= 0x5D));
         m->is_signed = is_signed;
-        
+
         // Variable length data
         if (object_id == BTHOME_SENSOR_TEXT || object_id == BTHOME_SENSOR_RAW) {
             m->value.bytes_val.data = data + offset;
@@ -981,34 +992,34 @@ int bthome_decode(const uint8_t *data, size_t len, bthome_packet_t *packet) {
                 }
             }
         }
-        
+
         packet->measurement_count++;
     }
-    
+
     return 0;
 }
 
 int bthome_decode_advertisement(const uint8_t *data, size_t len, bthome_packet_t *packet) {
     size_t offset = 0;
     bool found_service_data = false;
-    
+
     while (offset < len) {
         if (offset + 2 > len) {
             return -1;  // Invalid AD structure
         }
-        
+
         uint8_t ad_len = data[offset++];
         if (ad_len == 0) {
             continue;  // Skip empty elements
         }
-        
+
         if (offset + ad_len > len) {
             return -1;  // AD element extends beyond data
         }
-        
+
         uint8_t ad_type = data[offset++];
         ad_len--;  // Subtract type byte from length
-        
+
         // Look for Service Data - 16-bit UUID
         if (ad_type == 0x16) {
             int result = bthome_decode(data + offset, ad_len, packet);
@@ -1023,13 +1034,13 @@ int bthome_decode_advertisement(const uint8_t *data, size_t len, bthome_packet_t
             packet->device_name_len = ad_len;
             packet->use_complete_name = (ad_type == 0x09);
         }
-        
+
         offset += ad_len;
     }
-    
+
     if (!found_service_data) {
         return -2;  // No BTHome service data found
     }
-    
+
     return 0;
 }
